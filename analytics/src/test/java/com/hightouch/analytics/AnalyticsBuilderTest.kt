@@ -26,12 +26,17 @@ package com.hightouch.analytics
 import android.Manifest.permission.INTERNET
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.content.pm.PackageManager.PERMISSION_DENIED
 import android.content.res.Resources
+import android.util.DisplayMetrics
 import com.nhaarman.mockitokotlin2.whenever
 import com.hightouch.analytics.Analytics.Builder
 import com.hightouch.analytics.Analytics.WRITE_KEY_RESOURCE_IDENTIFIER
 import com.hightouch.analytics.core.BuildConfig
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.jvm.Throws
 import org.assertj.core.api.Assertions.assertThat
@@ -316,6 +321,39 @@ class AnalyticsBuilderTest {
             fail("Null defaultProjectSettings should throw exception.")
         } catch (expected: NullPointerException) {
             assertThat(expected).hasMessage("defaultProjectSettings == null")
+        }
+    }
+
+    @Test
+    fun startupUsesLocalSettingsWithoutFetching() {
+        val packageName = "com.example.startup"
+        val packageManager = Mockito.mock(PackageManager::class.java)
+        val resources = Mockito.mock(Resources::class.java)
+        whenever(context.packageName).thenReturn(packageName)
+        whenever(context.packageManager).thenReturn(packageManager)
+        whenever(packageManager.getPackageInfo(packageName, 0)).thenReturn(PackageInfo().apply {
+            applicationInfo = Mockito.mock(ApplicationInfo::class.java)
+        })
+        whenever(context.resources).thenReturn(resources)
+        whenever(resources.displayMetrics).thenReturn(DisplayMetrics())
+        val writeKey = "startup-key"
+        val apiHost = "collector.example.com/v1"
+        val connectionFactory = Mockito.mock(ConnectionFactory::class.java)
+        whenever(connectionFactory.projectSettings(writeKey)).thenThrow(IOException("Unavailable"))
+
+        val analytics = Builder(context, writeKey)
+            .executor(TestUtils.SynchronousExecutor())
+            .networkExecutor(TestUtils.SynchronousExecutor())
+            .connectionFactory(connectionFactory)
+            .defaultApiHost(apiHost)
+            .build()
+        try {
+            val settings = analytics.projectSettings.integrations().getValueMap("Segment.io")
+            assertThat(settings.getString("apiKey")).isEqualTo(writeKey)
+            assertThat(settings.getString("apiHost")).isEqualTo(apiHost)
+            Mockito.verify(connectionFactory, Mockito.never()).projectSettings(writeKey)
+        } finally {
+            analytics.shutdown()
         }
     }
 

@@ -81,10 +81,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -145,7 +143,6 @@ public class Analytics {
     final String tag;
     final Client client;
     final Cartographer cartographer;
-    private final ProjectSettings.Cache projectSettingsCache;
     final Crypto crypto;
     @Private final AnalyticsActivityLifecycleCallbacks activityLifecycleCallback;
     @Private final Lifecycle lifecycle;
@@ -238,7 +235,7 @@ public class Analytics {
             @NonNull List<Integration.Factory> factories,
             Client client,
             Cartographer cartographer,
-            ProjectSettings.Cache projectSettingsCache,
+            final ProjectSettings.Cache projectSettingsCache,
             String writeKey,
             int flushQueueSize,
             long flushIntervalInMillis,
@@ -268,7 +265,6 @@ public class Analytics {
         this.tag = tag;
         this.client = client;
         this.cartographer = cartographer;
-        this.projectSettingsCache = projectSettingsCache;
         this.writeKey = writeKey;
         this.flushQueueSize = flushQueueSize;
         this.flushIntervalInMillis = flushIntervalInMillis;
@@ -291,7 +287,7 @@ public class Analytics {
                 new Runnable() {
                     @Override
                     public void run() {
-                        projectSettings = getSettings();
+                        projectSettings = projectSettingsCache.get();
                         if (Utils.isNullOrEmpty(projectSettings)) {
                             // Backup mode - Enable the Segment integration and load the provided
                             // defaultProjectSettings
@@ -1608,74 +1604,6 @@ public class Analytics {
                     sessionPlugin,
                     defaultApiHost);
         }
-    }
-
-    // Handler Logic.
-    private static final long SETTINGS_REFRESH_INTERVAL = 1000 * 60 * 60 * 24; // 24 hours
-    private static final long SETTINGS_RETRY_INTERVAL = 1000 * 60; // 1 minute
-
-    private ProjectSettings downloadSettings() {
-        try {
-            ProjectSettings projectSettings =
-                    networkExecutor
-                            .submit(
-                                    new Callable<ProjectSettings>() {
-                                        @Override
-                                        public ProjectSettings call() throws Exception {
-                                            Client.Connection connection = null;
-                                            try {
-                                                connection = client.fetchSettings();
-                                                Map<String, Object> map =
-                                                        cartographer.fromJson(
-                                                                Utils.buffer(connection.is));
-                                                return ProjectSettings.create(map);
-                                            } finally {
-                                                Utils.closeQuietly(connection);
-                                            }
-                                        }
-                                    })
-                            .get();
-            projectSettingsCache.set(projectSettings);
-            return projectSettings;
-        } catch (InterruptedException e) {
-            logger.error(e, "Thread interrupted while fetching settings.");
-        } catch (ExecutionException e) {
-            logger.error(
-                    e, "Unable to fetch settings. Retrying in %s ms.", SETTINGS_RETRY_INTERVAL);
-        }
-        return null;
-    }
-
-    /**
-     * Retrieve settings from the cache or the network: 1. If the cache is empty, fetch new
-     * settings. 2. If the cache is not stale, use it. 2. If the cache is stale, try to get new
-     * settings.
-     */
-    @Private
-    ProjectSettings getSettings() {
-        ProjectSettings cachedSettings = projectSettingsCache.get();
-        if (Utils.isNullOrEmpty(cachedSettings)) {
-            return downloadSettings();
-        }
-
-        long expirationTime = cachedSettings.timestamp() + getSettingsRefreshInterval();
-        if (expirationTime > System.currentTimeMillis()) {
-            return cachedSettings;
-        }
-
-        ProjectSettings downloadedSettings = downloadSettings();
-        if (Utils.isNullOrEmpty(downloadedSettings)) {
-            return cachedSettings;
-        }
-        return downloadedSettings;
-    }
-
-    private long getSettingsRefreshInterval() {
-        long returnInterval = SETTINGS_REFRESH_INTERVAL;
-        if (logger.logLevel == LogLevel.DEBUG) {
-            returnInterval = 60 * 1000; // 1 minute
-        }
-        return returnInterval;
     }
 
     void performInitializeIntegrations(ProjectSettings projectSettings) throws AssertionError {
